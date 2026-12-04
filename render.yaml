@@ -1,98 +1,142 @@
-# Render Blueprint for 100% Free-Tier Deployment ($0/month)
-# Pairs with external free PostgreSQL (Neon / Supabase) and free S3 storage (Cloudflare R2).
-services:
-  - type: web
-    name: roister-api
-    runtime: node
-    plan: free
-    rootDir: backend
-    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
-    startCommand: npx prisma migrate deploy && node dist/server.js
-    healthCheckPath: /api/health
+
+version: "1"
+
+# Shared configuration
+envVarGroups:
+  - name: roister-shared
     envVars:
-      - key: NODE_VERSION
-        value: "22"
       - key: NODE_ENV
         value: production
-      - key: NODE_OPTIONS
-        value: --max-old-space-size=384
-      - key: RUN_IN_PROCESS_WORKER
-        value: "true"
-      - key: DATABASE_URL
-        sync: false
-      - key: CORS_ORIGIN
-        sync: false
+
       - key: ENCRYPTION_KEY
         generateValue: true
-      - key: API_DB_POOL_SIZE
-        value: "4"
-      - key: WORKER_DB_POOL_SIZE
-        value: "4"
-      - key: PGBOSS_POOL_SIZE
-        value: "3"
-      - key: INGESTION_BATCH_SIZE
-        value: "1000"
-      - key: INGESTION_CONCURRENCY
-        value: "1"
-      - key: ICP_EXTRACTION_CONCURRENCY
-        value: "1"
-      - key: COMPANY_QUAL_BATCH_SIZE
-        value: "10"
-      - key: COMPANY_QUAL_CONCURRENCY
-        value: "1"
-      - key: TITLE_QUAL_BATCH_SIZE
-        value: "15"
-      - key: TITLE_QUAL_CONCURRENCY
-        value: "1"
-      - key: POST_CHECK_BATCH_SIZE
-        value: "1000"
+
       - key: STORAGE_PROVIDER
         value: s3
-      - key: S3_BUCKET
-        sync: false
+
       - key: S3_REGION
         value: auto
-      - key: S3_ENDPOINT
-        sync: false
-      - key: S3_ACCESS_KEY_ID
-        sync: false
-      - key: S3_SECRET_ACCESS_KEY
-        sync: false
+
       - key: AI_PROVIDER
-        value: groq
+        value: gemini
+
       - key: AI_FALLBACK_PROVIDERS
-        value: groq,gemini,cloudflare,openai
-      - key: GROQ_API_KEY
-        sync: false
-      - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GEMINI_MODEL
-        value: gemini-2.5-flash
-      - key: CLOUDFLARE_ACCOUNT_ID
-        sync: false
-      - key: CLOUDFLARE_API_TOKEN
-        sync: false
-      - key: CLOUDFLARE_MODEL
-        value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-      - key: OPENAI_API_KEY
-        sync: false
+        value: gemini,groq,openai,cloudflare
+
+      - key: AI_MAX_OUTPUT_TOKENS
+        value: "8192"
+
+      - key: COMPANY_QUAL_BATCH_SIZE
+        value: "10"
+
+      - key: COMPANY_QUAL_CONCURRENCY
+        value: "2"
+
+      - key: TITLE_QUAL_BATCH_SIZE
+        value: "10"
+
+      - key: TITLE_QUAL_CONCURRENCY
+        value: "2"
+
       - key: OPENAI_MODEL
         value: gpt-4o-mini
 
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+
+      - key: CLOUDFLARE_MODEL
+        value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+
+      - key: NVIDIA_MODEL
+        value: meta/llama-3.3-70b-instruct
+
+      - key: NVIDIA_ENABLE_THINKING
+        value: "false"
+
+services:
+
+  # Backend API + Background Worker
+  - type: web
+    name: roister-api
+    runtime: node
+    rootDir: backend
+    plan: free
+
+    buildCommand: npm ci && npx prisma generate && npx prisma migrate deploy && npm run build
+
+    # Start worker and API together
+    startCommand: sh -c 'node dist/worker.js & exec node dist/server.js'
+
+    healthCheckPath: /api/health
+
+    envVars:
+      - fromGroup: roister-shared
+
+      - key: DATABASE_URL
+        sync: false
+
+      - key: API_DB_POOL_SIZE
+        value: "5"
+
+      - key: WORKER_DB_POOL_SIZE
+        value: "5"
+
+      - key: PGBOSS_POOL_SIZE
+        value: "5"
+
+      - key: CORS_ORIGIN
+        sync: false
+
+      # S3 Storage
+      - key: S3_BUCKET
+        sync: false
+
+      - key: S3_ENDPOINT
+        sync: false
+
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+
+      # AI Provider Keys
+      - key: GEMINI_API_KEY
+        sync: false
+
+      - key: GROQ_API_KEY
+        sync: false
+
+      - key: OPENAI_API_KEY
+        sync: false
+
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+
+      - key: NVIDIA_API_KEY
+        sync: false
+
+  # React Frontend
   - type: web
     name: roister-frontend
     runtime: static
     rootDir: frontend
-    buildCommand: npm ci --include=dev && npm run build
+
+    buildCommand: npm ci && npm run build
+
     staticPublishPath: dist
+
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
+
     envVars:
-      - key: NODE_VERSION
-        value: "22"
       - key: VITE_API_BASE_URL
         sync: false
