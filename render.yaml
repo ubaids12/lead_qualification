@@ -1,0 +1,134 @@
+version: "1"
+
+# Render Blueprint for Roister Lead Evaluation
+# Docs: https://render.com/docs/blueprint-spec
+#
+# Before deploying:
+# 1. Create an S3-compatible bucket (Cloudflare R2 or AWS S3) and configure CORS
+#    to allow GET, PUT, POST, HEAD from your frontend origin and expose ETag.
+# 2. When Render prompts for `sync: false` variables:
+#    - S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY (and S3_ENDPOINT for R2/B2)
+#    - At least one AI provider key (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, etc.)
+#    - CORS_ORIGIN on roister-api: https://<your-frontend>.onrender.com
+#    - VITE_API_BASE_URL on roister-frontend: https://<your-api>.onrender.com/api
+#      (or set VITE_API_BASE_URL=/api and add a Render Static Site rewrite /api/* -> https://<your-api>.onrender.com/api/*)
+
+databases:
+  - name: roister-postgres
+    databaseName: roister_leads
+    user: roister
+    version: "16"
+    plan: starter
+
+envVarGroups:
+  - name: roister-shared
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: STORAGE_PROVIDER
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_FALLBACK_PROVIDERS
+        value: gemini,groq,openai,cloudflare
+      - key: AI_MAX_OUTPUT_TOKENS
+        value: "8192"
+      - key: COMPANY_QUAL_BATCH_SIZE
+        value: "10"
+      - key: COMPANY_QUAL_CONCURRENCY
+        value: "2"
+      - key: TITLE_QUAL_BATCH_SIZE
+        value: "10"
+      - key: TITLE_QUAL_CONCURRENCY
+        value: "2"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_MODEL
+        value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_MODEL
+        value: meta/llama-3.3-70b-instruct
+      - key: NVIDIA_ENABLE_THINKING
+        value: "false"
+
+services:
+  - type: web
+    name: roister-api
+    runtime: node
+    rootDir: backend
+    plan: starter
+    buildCommand: npm ci && npx prisma generate && npm run build
+    preDeployCommand: npx prisma migrate deploy
+    startCommand: node dist/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - fromGroup: roister-shared
+      - key: DATABASE_URL
+        fromDatabase:
+          name: roister-postgres
+          property: connectionString
+      - key: API_DB_POOL_SIZE
+        value: "5"
+      - key: PGBOSS_POOL_SIZE
+        value: "5"
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: worker
+    name: roister-worker
+    runtime: node
+    rootDir: backend
+    plan: starter
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: node dist/worker.js
+    envVars:
+      - fromGroup: roister-shared
+      - key: DATABASE_URL
+        fromDatabase:
+          name: roister-postgres
+          property: connectionString
+      - key: WORKER_DB_POOL_SIZE
+        value: "5"
+      - key: PGBOSS_POOL_SIZE
+        value: "5"
+
+  - type: web
+    name: roister-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false

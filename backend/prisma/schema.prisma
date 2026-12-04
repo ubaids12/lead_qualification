@@ -1,0 +1,362 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  FAILED
+}
+
+enum ProcessingStage {
+  CREATED
+  UPLOADED
+  INGESTING
+  EXTRACTING_ICP
+  AWAITING_PROMPT_REVIEW
+  QUALIFYING_COMPANIES
+  QUALIFYING_TITLES
+  RUNNING_POST_CHECKS
+  EXPORTING
+  COMPLETED
+}
+
+enum ProcessingStatus {
+  IDLE
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+}
+
+enum BatchStatus {
+  PENDING
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+}
+
+enum FileType {
+  LEADS_CSV
+  ICP_PDF
+  EXPORT_CSV
+}
+
+enum StorageProvider {
+  MINIO
+  S3
+}
+
+enum UploadStatus {
+  PENDING
+  UPLOADED
+  FAILED
+  ABORTED
+}
+
+enum ICPProcessingStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum PromptType {
+  COMPANY_FIT
+  TITLE_FIT
+}
+
+enum PromptApprovalStatus {
+  DRAFT
+  APPROVED
+}
+
+enum QualificationStatus {
+  PENDING
+  QUALIFIED
+  DISQUALIFIED
+  FAILED
+}
+
+enum LeadProcessingStatus {
+  PENDING
+  INGESTED
+  QUALIFIED
+  DISQUALIFIED
+  FAILED
+}
+
+enum PostCheckStatus {
+  PENDING
+  PASSED
+  FAILED
+}
+
+enum IngestionErrorType {
+  MALFORMED_CSV
+  BLANK_EMAIL
+  INVALID_EMAIL
+  DUPLICATE_EMAIL
+}
+
+enum ExportJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model Campaign {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String          @db.VarChar(200)
+  description    String?         @db.Text
+  organizationId String?         @db.VarChar(100)
+  status         CampaignStatus  @default(DRAFT)
+  currentStage   ProcessingStage @default(CREATED)
+  aiConfig       Json?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  uploadedFiles     UploadedFile[]
+  icp               CampaignICP?
+  prompts           CampaignPrompt[]
+  companies         Company[]
+  jobTitles         JobTitle[]
+  leads             Lead[]
+  processingState   ProcessingState?
+  processingBatches ProcessingBatch[]
+  ingestionErrors   IngestionError[]
+  exportJobs        ExportJob[]
+
+  @@index([status, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([createdAt])
+  @@map("campaigns")
+}
+
+model UploadedFile {
+  id              String          @id @default(uuid()) @db.Uuid
+  campaignId      String          @db.Uuid
+  fileType        FileType
+  storageProvider StorageProvider
+  bucket          String          @db.VarChar(120)
+  objectKey       String          @db.VarChar(500)
+  filename        String          @db.VarChar(255)
+  contentType     String          @db.VarChar(120)
+  sizeBytes       BigInt          @default(0)
+  uploadStatus    UploadStatus    @default(PENDING)
+  isMultipart     Boolean         @default(false)
+  uploadId        String?         @db.VarChar(255)
+  etag            String?         @db.VarChar(255)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, fileType])
+  @@map("uploaded_files")
+}
+
+model CampaignICP {
+  id             String              @id @default(uuid()) @db.Uuid
+  campaignId     String              @unique @db.Uuid
+  extractedText  String?             @db.Text
+  structuredData Json?
+  schemaVersion  Int                 @default(1)
+  status         ICPProcessingStatus @default(PENDING)
+  errorMessage   String?             @db.Text
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@map("campaign_icps")
+}
+
+model CampaignPrompt {
+  id             String               @id @default(uuid()) @db.Uuid
+  campaignId     String               @db.Uuid
+  promptType     PromptType
+  content        String               @db.Text
+  version        Int                  @default(1)
+  approvalStatus PromptApprovalStatus @default(DRAFT)
+  approvedAt     DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, promptType])
+  @@map("campaign_prompts")
+}
+
+model Company {
+  id                  String              @id @default(uuid()) @db.Uuid
+  campaignId          String              @db.Uuid
+  normalizedKey       String              @db.VarChar(255)
+  normalizedName      String              @db.VarChar(255)
+  rawName             String              @db.VarChar(255)
+  domain              String?             @db.VarChar(255)
+  industry            String?             @db.VarChar(150)
+  employeeCountRaw    String?             @db.VarChar(60)
+  attributes          Json?
+  qualificationStatus QualificationStatus @default(PENDING)
+  qualificationReason String?             @db.Text
+  confidenceScore     Float?
+  promptVersion       Int?
+  icpVersion          Int?
+  qualifiedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  leads    Lead[]
+
+  @@unique([campaignId, normalizedKey])
+  @@index([campaignId, qualificationStatus, id])
+  @@map("companies")
+}
+
+model JobTitle {
+  id                  String              @id @default(uuid()) @db.Uuid
+  campaignId          String              @db.Uuid
+  normalizedTitle     String              @db.VarChar(255)
+  sampleRawTitle      String              @db.VarChar(255)
+  qualificationStatus QualificationStatus @default(PENDING)
+  qualificationReason String?             @db.Text
+  confidenceScore     Float?
+  promptVersion       Int?
+  icpVersion          Int?
+  qualifiedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, normalizedTitle])
+  @@index([campaignId, qualificationStatus, id])
+  @@map("job_titles")
+}
+
+model Lead {
+  id               String               @id @default(uuid()) @db.Uuid
+  campaignId       String               @db.Uuid
+  companyId        String?              @db.Uuid
+  email            String               @db.VarChar(320)
+  normalizedEmail  String               @db.VarChar(320)
+  firstName               String?              @db.VarChar(120)
+  lastName                String?              @db.VarChar(120)
+  cleanedFirstName        String?              @db.VarChar(120)
+  cleanedLastName         String?              @db.VarChar(120)
+  cleanedCompanyName      String?              @db.VarChar(255)
+  jobTitle                String?              @db.VarChar(255)
+  normalizedTitle         String?              @db.VarChar(255)
+  rawData                 Json?
+  rowNumber               Int
+  processingStatus        LeadProcessingStatus @default(PENDING)
+  companyFitStatus        QualificationStatus  @default(PENDING)
+  titleFitStatus          QualificationStatus  @default(PENDING)
+  postCheckStatus         PostCheckStatus      @default(PENDING)
+  postCheckFailureReasons Json?
+  createdAt               DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  company  Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  @@unique([campaignId, normalizedEmail])
+  @@index([campaignId, companyId])
+  @@index([campaignId, normalizedTitle])
+  @@index([campaignId, processingStatus, id])
+  @@index([campaignId, companyFitStatus, titleFitStatus])
+  @@index([campaignId, postCheckStatus])
+  @@map("leads")
+}
+
+model ProcessingState {
+  id            String           @id @default(uuid()) @db.Uuid
+  campaignId    String           @unique @db.Uuid
+  currentStage  ProcessingStage  @default(CREATED)
+  status        ProcessingStatus @default(IDLE)
+  isPaused      Boolean          @default(false)
+  pausedAtStage ProcessingStage?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  lastError     String?          @db.Text
+  updatedAt     DateTime         @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@map("processing_states")
+}
+
+model ProcessingBatch {
+  id             String          @id @default(uuid()) @db.Uuid
+  campaignId     String          @db.Uuid
+  stage          ProcessingStage
+  batchStatus    BatchStatus     @default(PENDING)
+  processedCount Int             @default(0)
+  importedCount  Int             @default(0)
+  rejectedCount  Int             @default(0)
+  duplicateCount Int             @default(0)
+  malformedCount Int             @default(0)
+  totalCount     Int             @default(0)
+  retryCount     Int             @default(0)
+  cursorId       String?         @db.VarChar(255)
+  lastError      String?         @db.Text
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, stage])
+  @@index([campaignId, stage, batchStatus])
+  @@map("processing_batches")
+}
+
+model IngestionError {
+  id           String             @id @default(uuid()) @db.Uuid
+  campaignId   String             @db.Uuid
+  rowNumber    Int
+  errorType    IngestionErrorType
+  rawRow       Json?
+  errorMessage String             @db.Text
+  createdAt    DateTime           @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, rowNumber])
+  @@map("ingestion_errors")
+}
+
+model ExportJob {
+  id            String          @id @default(uuid()) @db.Uuid
+  campaignId    String          @db.Uuid
+  status        ExportJobStatus @default(PENDING)
+  qualifiedOnly Boolean         @default(true)
+  objectKey     String?         @db.VarChar(500)
+  filename      String          @db.VarChar(255)
+  rowCount      Int             @default(0)
+  sizeBytes     BigInt          @default(0)
+  errorMessage  String?         @db.Text
+  expiresAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, createdAt])
+  @@index([expiresAt])
+  @@map("export_jobs")
+}

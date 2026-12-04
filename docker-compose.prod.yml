@@ -1,0 +1,103 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: roister-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-roister}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-roister_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-roister_leads}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-roister} -d ${POSTGRES_DB:-roister_leads}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: ${BACKEND_IMAGE:-roister-backend:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-roister}:${POSTGRES_PASSWORD:-roister_dev_password}@postgres:5432/${POSTGRES_DB:-roister_leads}?schema=public
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: ${BACKEND_IMAGE:-roister-backend:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: roister-api-prod
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-s3}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-roister}:${POSTGRES_PASSWORD:-roister_dev_password}@postgres:5432/${POSTGRES_DB:-roister_leads}?schema=public
+    command: ["node", "dist/server.js"]
+    expose:
+      - "4000"
+    ports:
+      - "127.0.0.1:${PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+  worker:
+    image: ${BACKEND_IMAGE:-roister-backend:latest}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: roister-worker-prod
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-s3}
+      NODE_OPTIONS: ${WORKER_NODE_OPTIONS:---max-old-space-size=2048}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-roister}:${POSTGRES_PASSWORD:-roister_dev_password}@postgres:5432/${POSTGRES_DB:-roister_leads}?schema=public
+    command: ["node", "dist/worker.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-roister-frontend:latest}
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    container_name: roister-frontend-prod
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_prod_data:
